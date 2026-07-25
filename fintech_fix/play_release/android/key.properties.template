@@ -1,0 +1,13 @@
+# android/key.properties  — DO NOT COMMIT
+# ------------------------------------------------------------------
+# Copy this file to android/key.properties and fill in the real values.
+# The real file must be added to .gitignore.
+#
+# storeFile can be either an absolute path OR a path relative to android/app/
+# Typical setup: put the keystore file at android/app/upload-keystore.jks
+# ------------------------------------------------------------------
+
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=upload
+storeFile=upload-keystore.jks
