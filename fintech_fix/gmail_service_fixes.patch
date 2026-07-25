@@ -1,0 +1,218 @@
+--- /tmp/Fintech_orig/lib/services/gmail_service.dart	2026-07-25 15:49:54.024998222 +0000
++++ /app/fintech_fix/lib/services/gmail_service.dart	2026-07-25 15:49:39.664998174 +0000
+@@ -1542,15 +1542,21 @@
+       final newHasFour = info.lastFour != null && info.lastFour!.length == 4;
+       final oldHasFour = existing.lastFour != null && existing.lastFour!.length == 4;
+ 
+-      final newYear = info.billingYear ?? info.dueDate?.year ?? info.statementDate?.year ?? info.emailDate?.year ?? 0;
+-      final oldYear = existing.billingYear ?? existing.dueDate?.year ?? existing.statementDate?.year ?? existing.emailDate?.year ?? 0;
+-
+-      // ── Recency guard: if new email is from a later year, ALWAYS replace ──────
+-      if (newYear > oldYear && newYear >= 2026) {
++      // Prefer emailDate.year (authoritative Gmail timestamp) over billingYear —
++      // billingYear can be corrupted when body regex picks up a "Previous
++      // Statement" date, which would falsely mark an older email as "newer".
++      final newYear = info.emailDate?.year ?? info.billingYear ?? info.dueDate?.year ?? info.statementDate?.year ?? 0;
++      final oldYear = existing.emailDate?.year ?? existing.billingYear ?? existing.dueDate?.year ?? existing.statementDate?.year ?? 0;
++
++      // ── Recency guard: prefer the record from the more recent year. Uses a
++      // rolling window (current year - 1) instead of a hardcoded 2026 so it
++      // keeps working every subsequent year without a code change.
++      final _recentYearCutoff = DateTime.now().year - 1;
++      if (newYear > oldYear && newYear >= _recentYearCutoff) {
+         list[idx[key]!] = info;
+         return;
+       }
+-      if (oldYear > newYear && oldYear >= 2026) {
++      if (oldYear > newYear && oldYear >= _recentYearCutoff) {
+         return; // existing is newer year → keep it
+       }
+ 
+@@ -2346,11 +2352,16 @@
+     if (_subjectLooksLikeStatement(subjectLc)) rank += 25;
+     if (_isSpendOrTxnAlert(subjectLc, subjectLc)) rank -= 100;
+     if (_isStatementReadyNotificationOnly(subjectLc)) rank -= 15;
+-    
+-    // 2026 Bonus: significantly boost 2026 statements so they win over 2025
+-    if (emailDate != null && emailDate.year >= 2026) {
+-      rank += 50;
+-      if (emailDate.month >= 5) rank += 20; // May 2026 bonus
++
++    // Recency bonus: boost emails from the current year so they win over prior-year
++    // duplicates. Uses DateTime.now().year so it stays correct every year without edits.
++    if (emailDate != null) {
++      final currentYear = DateTime.now().year;
++      if (emailDate.year >= currentYear) {
++        rank += 50;
++        // Extra bonus for very-recent emails within the last ~90 days
++        if (DateTime.now().difference(emailDate).inDays <= 90) rank += 20;
++      }
+     }
+     return rank;
+   }
+@@ -2388,18 +2399,18 @@
+     'HDFC Bank':
+         'from:(emailstatements.cards@hdfcbank.net OR hdfcbank.net OR hdfcbank.com OR hdfcbank.co.in) '
+         '(subject:statement OR subject:millennia OR subject:regalia OR subject:"credit card" OR subject:bill OR subject:invoice) '
+-        'newer_than:4m',
++        'newer_than:6m',
+     'HSBC':
+         'from:(hsbc.co.in OR hsbc.com OR mail.hsbc.co.in OR creditcardstatement.hsbc.co.in OR communications.hsbc.co.in) '
+-        '(subject:"credit card" OR subject:statement OR subject:bill OR subject:invoice OR subject:HSBC) newer_than:4m',
++        '(subject:"credit card" OR subject:statement OR subject:bill OR subject:invoice OR subject:HSBC) newer_than:6m',
+     'Axis Bank':
+         'from:(axisbank.com OR cc.statements@axisbank.com OR statements@axisbank.com) '
+-        '(subject:statement OR subject:"statement online" OR subject:"credit card" OR subject:bill) newer_than:4m',
+-    'ICICI Bank': 'from:icicibank.com (subject:statement OR subject:bill) newer_than:4m',
+-    'Yes Bank': 'from:yesbank.in (subject:statement OR subject:bill) newer_than:4m',
+-    'SBI': 'from:sbicard.com (subject:statement OR subject:bill) newer_than:4m',
+-    'Kotak Mahindra': 'from:kotak.com (subject:statement OR subject:bill) newer_than:4m',
+-    'IDFC First': 'from:idfcfirstbank.com (subject:statement OR subject:bill) newer_than:4m',
++        '(subject:statement OR subject:"statement online" OR subject:"credit card" OR subject:bill) newer_than:6m',
++    'ICICI Bank': 'from:icicibank.com (subject:statement OR subject:bill) newer_than:6m',
++    'Yes Bank': 'from:yesbank.in (subject:statement OR subject:bill) newer_than:6m',
++    'SBI': 'from:sbicard.com (subject:statement OR subject:bill) newer_than:6m',
++    'Kotak Mahindra': 'from:kotak.com (subject:statement OR subject:bill) newer_than:6m',
++    'IDFC First': 'from:idfcfirstbank.com (subject:statement OR subject:bill) newer_than:6m',
+   };
+ 
+   static Future<({
+@@ -2425,8 +2436,13 @@
+     var txnExtractionCount = 0;
+     var pdfLast4Attempts = 0;
+     var _hsbcRefetchDone = false; // limit individual re-fetch to one HSBC email per scan
+-    final _bankFullyResolved = <String>{}; // banks with complete PDF data — skip older emails
+-    const maxBillingGeminiCalls = 8;
++    // Was previously bank-only, which caused all cards from the same bank
++    // (e.g. HDFC Millennia + HDFC Regalia + HDFC Infinia) to be swallowed after
++    // the first successful PDF decrypt. Now keyed by "bank|lastFour" so each
++    // distinct card is resolved independently. Cards with unknown lastFour use
++    // "bank|" and only lock out other unknown-lastFour emails from the same bank.
++    final _bankFullyResolved = <String>{}; // "bank|last4" combos with complete PDF data
++    const maxBillingGeminiCalls = 20; // bumped from 8 — user may have 15+ cards
+     const maxLastFourGeminiCalls = 12;
+     final maxPdfLast4Attempts = cardLastFourHints.isEmpty ? 3 : 6;
+     // Shared validation cutoff — any dueDate older than this is a historical reference
+@@ -2456,7 +2472,7 @@
+         'OR subject:"payment due" OR subject:"amount due" OR subject:bill OR subject:invoice '
+         'OR subject:"account summary" OR subject:"credit card") '
+         '-subject:spent -subject:debited -subject:"has been used" -subject:"have used" -subject:"card used" '
+-        'newer_than:4m';
++        'newer_than:6m';
+ 
+     var listRes = await http.get(
+       Uri.parse(
+@@ -2529,11 +2545,16 @@
+         if (h['name'] == 'Subject') subject = h['value'] ?? '';
+         if (h['name'] == 'From') from = h['value'] ?? '';
+       }
+-      // Quick bank identification so we can skip older emails for fully-resolved banks
++      // Quick bank identification so we can skip older emails for fully-resolved cards.
++      // Uses bank+lastFour composite key (falls back to bank-only when last4
++      // unknown) so multiple cards from the same bank (e.g. HDFC Millennia +
++      // HDFC Regalia + HDFC Infinia) are captured independently.
+       final _earlyBank = BankNameUtils.canonical(_bankFromSender(from) ?? '');
+-      if (_earlyBank.isNotEmpty && _bankFullyResolved.contains(_earlyBank)) {
++      final _earlyLast4 = _earlyBank.isEmpty ? null : _extractLastFourForBank(subject, _earlyBank, from, subject);
++      final _earlyKey = '$_earlyBank|${_earlyLast4 ?? ""}';
++      if (_earlyBank.isNotEmpty && _earlyLast4 != null && _bankFullyResolved.contains(_earlyKey)) {
+         // ignore: avoid_print
+-        print('[StmtScan] SKIP_RESOLVED bank=$_earlyBank (PDF already decrypted this scan)');
++        print('[StmtScan] SKIP_RESOLVED key=$_earlyKey (PDF already decrypted this scan)');
+         continue;
+       }
+       final epochMs = int.tryParse(msg['internalDate']?.toString() ?? '') ?? 0;
+@@ -2857,7 +2878,9 @@
+           // Stop early only if score is high enough OR this is the last PDF
+           if (_pdfScore >= 5 || !_moreRemain) {
+             pdfData!.remove('_score');
+-            _bankFullyResolved.add(bankName); // skip older emails for this bank
++            // Composite key so other cards from the same bank still get scanned.
++            final _resolvedLast4 = (pdfData['lastFour'] as String?) ?? lastFour;
++            _bankFullyResolved.add('$bankName|${_resolvedLast4 ?? ""}');
+           // Prefer last4 from PDF text (extracted['lastFour']) over outer variable (from subject/body)
+           await _cacheHsbcLast6IfNew(bankName, (extracted['lastFour'] as String?) ?? lastFour, pdfResult.usedPassword);
+           // Cache HDFC last4 discovered via brute-force so future scans skip the 100-attempt loop
+@@ -2999,7 +3022,8 @@
+       // PDFs failed), clean up the _score sentinel so downstream code works normally.
+       if (pdfData != null && pdfData!.containsKey('_score')) {
+         pdfData!.remove('_score');
+-        _bankFullyResolved.add(bankName);
++        final _fallbackLast4 = pdfData!['lastFour'] as String? ?? lastFour;
++        _bankFullyResolved.add('$bankName|${_fallbackLast4 ?? ""}');
+         await _cacheHsbcLast6IfNew(bankName, pdfData!['lastFour'] as String? ?? lastFour, _lastUsedPassword);
+         await _cacheHdfcLast4IfNew(bankName, _lastUsedPassword);
+         // ignore: avoid_print
+@@ -3090,19 +3114,41 @@
+         dueDate       ??= bodyDueDate;
+         rewardPoints  ??= bodyRewards;
+       }
++
++      // ── Independent rewardPoints fallback ────────────────────────────────
++      // The block above only runs when PDF+Gemini fully failed. Rewards often
++      // sit at the bottom of statement HTML (HDFC/HSBC) where PDF regex misses
++      // them, so retry the body regex whenever rewardPoints is still null —
++      // works for HSBC too because we only look at rewards keywords here.
++      if (rewardPoints == null) {
++        int? r = int.tryParse(_rewardPointsRe.firstMatch(combined)?.group(1)?.replaceAll(',', '') ?? '');
++        r ??= int.tryParse(_rewardPointsRevRe.firstMatch(combined)?.group(1)?.replaceAll(',', '') ?? '');
++        if (r != null && r > 0 && r < 10000000) rewardPoints = r;
++      }
++
++      // ── Independent dueDate fallback ─────────────────────────────────────
++      // Same reasoning as rewardPoints — try one more body-regex pass when PDF/AI
++      // both failed to extract a due date but the email body might still have it.
++      if (dueDate == null && _bodyReliable) {
++        final bodyDueDate = _parseDueDate(combined);
++        if (bodyDueDate != null && bodyDueDate.isAfter(_validationCutoff)) {
++          dueDate = bodyDueDate;
++        }
++      }
+       // ignore: avoid_print
+       print('[Parse] $bankName: totalDue=$totalDue minDue=$minimumDue last4=$lastFour rewardPts=$rewardPoints dueDate=$dueDate pdf=${pdfData != null} ai=${ai != null}');
+ 
+       final looksLikeStmt = _subjectLooksLikeStatement(subjectLc);
+ 
+-      // ── VALIDATION: reject stale dates from historical body references ─────
++      // ── VALIDATION: reject stale dueDate from historical body references ────
++      // Only null out the offending dueDate itself — do NOT wipe totalDue /
++      // minimumDue / statementDate. Previously this over-zealous cleanup
++      // discarded valid statement amounts whenever the dueDate regex
++      // accidentally matched a "Previous Statement" date in the body.
+       if (dueDate != null && dueDate.isBefore(_validationCutoff)) {
+         // ignore: avoid_print
+-        print('[Validate] $bankName: REJECTING stale dueDate=$dueDate totalDue=$totalDue (historical reference in body)');
++        print('[Validate] $bankName: nulling stale dueDate=$dueDate (kept totalDue=$totalDue, minDue=$minimumDue)');
+         dueDate = null;
+-        totalDue = null;
+-        minimumDue = null;
+-        statementDate = null;
+       }
+ 
+       final hasBilling = _hasBillingData(
+@@ -3867,13 +3913,15 @@
+     final cleaned = _cleanForAI(emailText);
+     if (cleaned.isEmpty) return null;
+     final snippet = cleaned.length > 5500 ? cleaned.substring(0, 5500) : cleaned;
++    final _now = DateTime.now();
++    final _curYear = _now.year;
+     try {
+       final result = await GeminiService.askJson(
+         maxOutputTokens: 300,
+         model: 'gemini-2.0-flash-lite',
+         prompt: """
+ You are a strict bank statement parser for a single account holder. Analyse this email and return ONLY a JSON object.
+-Current year is 2026. Prioritise information from the year 2026.
++Current year is $_curYear. Prioritise information from the year $_curYear (or the most recent year present in the email — never a year that is older than ${_curYear - 1}).
+ 
+ RULES:
+ 1. If this email is a promotional offer, marketing, credit limit increase offer, reward redemption ad, or any non-billing content — set is_legitimate_statement to false and all other fields to null.
+@@ -3881,7 +3929,7 @@
+ 3. is_my_statement: always set to true. The sender domain has already been verified as belonging to this user's bank, so ownership is confirmed regardless of whether the holder name appears in the email body. Extract all financial fields normally.
+ 4. card_product_name: extract from the main account summary header ONLY. Do NOT pull from footer ads or co-branded promotions.
+ 5. statement_date: the CURRENT billing cycle's closing/generation date — "Statement Closing Date", "Statement Period end", "As of Date". Use ONLY the CURRENT period, NOT "Previous Statement" or "Last Statement" dates. Convert any format to YYYY-MM-DD.
+-6. payment_due_date: the PAYMENT DEADLINE — "Due by", "Please pay by", "Payment Due Date", "Due Date", "Pay by". DIFFERENT from statement_date. Convert any format (DD/MM/YYYY, DD Mon YYYY, DD-MM-YYYY) to YYYY-MM-DD. Check if year is 2026.
++6. payment_due_date: the PAYMENT DEADLINE — "Due by", "Please pay by", "Payment Due Date", "Due Date", "Pay by". DIFFERENT from statement_date. Convert any format (DD/MM/YYYY, DD Mon YYYY, DD-MM-YYYY) to YYYY-MM-DD. Prefer the year $_curYear when the year is ambiguous.
+ 7. If a date is truly missing from the email, return null. But if you can see a date value, always convert and return it. NEVER use "Previous Statement", "Last Statement", or "Opening Balance" dates as statement_date or payment_due_date — those are historical references.
+ 8. card_last_four: exactly 4 digits from the masked card/account number. Look for patterns like "XX6650", "48XX XXXX XXXX 6650", "ending with 6650", "card no. ...6650", "Primary card number", "Credit Card No". Extract ONLY the final 4 digits. null if no card number at all.
+ 
