@@ -1,0 +1,62 @@
+package com.virel.app
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.provider.Telephony
+
+class SmsReceiver : BroadcastReceiver() {
+
+    // Known Indian bank DLT sender fragments (mirrors SmsService._bankSenders in Dart)
+    private val bankSenders = listOf(
+        "HDFCBK", "HDFCBN", "HDFCRD", "HDFCCC", "HDFCSM", "HDFCBA",
+        "ICICIB", "ICICIT", "ICICIC", "ICICBA",
+        "AXISBK", "AXISNB", "AXISCC", "AXISBA",
+        "YESBNK", "YESBK", "YESBKL", "YESBA", "YESBKU",
+        "HSBCBK", "HSBC", "AMEXIN", "AMEX",
+        "SBIINB", "SBICRD", "SBISMS", "SBIUPI", "SBIATM",
+        "KOTAKB", "KOTAK", "KTBANK",
+        "IDFCFB", "IDFCRD", "IDFCBA",
+        "RBLBNK", "RBLCRD",
+        "INDBNK", "INDUSL", "INDSLB",
+        "SCBANK", "STANCH", "FEDBK", "FEDBNK",
+        "AUBANK", "AUBKCC", "AUBKSF",
+        "COACIB", "CANBNK", "PNBSMS",
+        "FIDEOL", "ONECRD"
+    )
+
+    private val spendKeywords = listOf(
+        "debit", "debited", "spent", "charged", "deducted",
+        "withdrawn", "purchase", "used for", "used at", "paid", "transaction"
+    )
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+
+        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+        for (msg in messages) {
+            val body   = msg.messageBody ?: continue
+            val sender = msg.displayOriginatingAddress ?: continue
+            val date   = msg.timestampMillis
+
+            // Only process bank transaction SMS
+            if (!isBankSender(sender)) continue
+            if (!isSpendSms(body)) continue
+
+            SmsBufferHelper.addToBuffer(context, body, sender, date)
+        }
+    }
+
+    private fun isBankSender(sender: String): Boolean {
+        val upper = sender.uppercase()
+        return bankSenders.any { upper.contains(it) }
+    }
+
+    private fun isSpendSms(body: String): Boolean {
+        val lower = body.lowercase()
+        val hasAmount = body.contains("₹") || lower.contains("inr") ||
+                        lower.contains("rs.") || lower.contains("rs ")
+        val hasAction = spendKeywords.any { lower.contains(it) }
+        return hasAmount && hasAction
+    }
+}

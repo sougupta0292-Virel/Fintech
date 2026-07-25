@@ -1,0 +1,76 @@
+--- /tmp/Fintech/android/app/src/main/AndroidManifest.xml	2026-07-25 17:14:43.837015793 +0000
++++ android/app/src/main/AndroidManifest.xml	2026-07-25 17:16:38.783016189 +0000
+@@ -2,8 +2,8 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+-    <uses-permission android:name="android.permission.READ_SMS" />
+-    <uses-permission android:name="android.permission.RECEIVE_SMS" />
++    <!-- SMS permissions removed for Play Store release. Re-add after filing
++         Google's SMS Permissions Declaration. -->
+     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+@@ -68,15 +68,8 @@
+         <meta-data
+             android:name="com.google.android.geo.API_KEY"
+             android:value="AIzaSyDDHATbIcOVU83Gy-ee8fEYJmWacp5idOY"/>
+-        <!-- Background SMS receiver — buffers bank transaction SMS even when app is terminated -->
+-        <receiver
+-            android:name=".SmsReceiver"
+-            android:exported="true"
+-            android:permission="android.permission.BROADCAST_SMS">
+-            <intent-filter android:priority="999">
+-                <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
+-            </intent-filter>
+-        </receiver>
++        <!-- Background SMS receiver removed for Play Store release.
++             SmsReceiver.kt has been deleted. Restore both when re-enabling SMS. -->
+         <!-- flutter_local_notifications — reschedule alarms after reboot -->
+         <receiver android:exported="false"
+             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+--- /tmp/Fintech/pubspec.yaml	2026-07-25 17:14:44.041015793 +0000
++++ pubspec.yaml	2026-07-25 17:16:52.446016237 +0000
+@@ -42,7 +42,9 @@
+   latlong2: ^0.9.1
+   geolocator: ^13.0.2
+   permission_handler: ^11.4.0
+-  flutter_sms_inbox: ^1.0.4
++  # flutter_sms_inbox removed — SMS reading disabled for Play Store release.
++  # Re-add and restore sms_service.dart imports after filing Google's SMS
++  # Permissions Declaration.
+   webview_flutter: ^4.10.0
+   speech_to_text: ^7.4.0
+   flutter_tts: ^4.0.0
+--- /tmp/Fintech/android/app/src/main/kotlin/com/virel/app/MainActivity.kt	2026-07-25 17:14:43.837015793 +0000
++++ android/app/src/main/kotlin/com/virel/app/MainActivity.kt	2026-07-25 17:17:35.474016385 +0000
+@@ -1,25 +1,8 @@
+ package com.virel.app
+ 
+ import io.flutter.embedding.android.FlutterActivity
+-import io.flutter.embedding.engine.FlutterEngine
+-import io.flutter.plugin.common.MethodChannel
+ 
+-class MainActivity : FlutterActivity() {
+-
+-    private val SMS_CHANNEL = "com.virel.app/sms"
+-
+-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+-        super.configureFlutterEngine(flutterEngine)
+-
+-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SMS_CHANNEL)
+-            .setMethodCallHandler { call, result ->
+-                when (call.method) {
+-                    "readSmsBuffer" -> {
+-                        val data = SmsBufferHelper.readAndClearBuffer(applicationContext)
+-                        result.success(data)
+-                    }
+-                    else -> result.notImplemented()
+-                }
+-            }
+-    }
+-}
++// SMS MethodChannel removed for Play Store release. SmsReceiver.kt and
++// SmsBufferHelper.kt should be deleted; the app has no Dart callers for the
++// old "readSmsBuffer" channel, so this cleanup is safe.
++class MainActivity : FlutterActivity()
